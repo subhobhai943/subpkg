@@ -1,0 +1,107 @@
+import "testing"
+import "../src/utils"
+import "../src/manifest"
+import "../src/lockfile"
+import "../src/installer"
+
+test("utils: package name validation")
+assert_true(is_valid_pkg_name("json-parser"), "valid hyphenated name")
+assert_true(is_valid_pkg_name("my_lib.v1"), "valid underscore and dot")
+assert_false(is_valid_pkg_name(""), "empty name rejected")
+assert_false(is_valid_pkg_name(".."), "dotdot rejected")
+assert_false(is_valid_pkg_name("../evil"), "path traversal rejected")
+assert_false(is_valid_pkg_name("a;rm -rf /"), "shell metachar rejected")
+
+test("utils: url safety validation")
+assert_true(is_safe_url("https://github.com/subhobhai943/sub-lang.git"), "valid https git url")
+assert_false(is_safe_url("https://evil.com/a;rm"), "semicolon in url rejected")
+assert_false(is_safe_url("ftp://example.com/a.sb"), "non-http(s) rejected")
+
+test("utils: json_pretty roundtrip")
+let obj = {"name": "demo", "version": "1.0.0", "tags": ["a", "b"]}
+let pretty = json_pretty(obj)
+let parsed = json_parse(pretty)
+assert_eq(parsed["name"], "demo", "pretty json preserves name")
+assert_eq(len(parsed["tags"]), 2, "pretty json preserves array")
+
+test("manifest: set and remove dependency")
+let m = default_manifest("app")
+manifest_set_dep(m, "foo", "^1.0.0", false)
+assert_true(has_key(m["dependencies"], "foo"), "dep added")
+assert_true(manifest_remove_dep(m, "foo"), "dep removed")
+assert_false(has_key(m["dependencies"], "foo"), "dep no longer present")
+
+test("installer: parse_dep_spec variants")
+let p1 = parse_dep_spec("github:subhobhai943/math-ext@v1.2.0")
+assert_eq(p1["name"], "math-ext", "github name")
+assert_eq(p1["source"], "git+https://github.com/subhobhai943/math-ext.git#v1.2.0", "github source")
+
+let p2 = parse_dep_spec("https://example.com/libs/cool.sb")
+assert_eq(p2["name"], "cool", "https .sb name")
+assert_eq(p2["source"], "https://example.com/libs/cool.sb", "https .sb source")
+
+let p3 = parse_dep_spec("json-parser@^1.0.0")
+assert_eq(p3["name"], "json-parser", "registry pkg name")
+assert_eq(p3["source"], "^1.0.0", "registry pkg constraint")
+
+test("e2e: new, add local pkg, import in subi, remove, install, registry semver")
+let tmp = "/tmp/subpkg_e2e_test"
+if file_exists(tmp) {
+    remove_tree(tmp)
+}
+mkdir_p(tmp)
+
+# Create a local single-file module
+let mod_file = path_join([tmp, "greeter.sb"])
+write_file(mod_file, "fn greet(who) {\n    return \"hi, \" + who\n}\n")
+
+# Create a local registry
+let reg_file = path_join([tmp, "registry.json"])
+let reg_obj = {
+    "packages": {
+        "greeter": {
+            "versions": {
+                "1.0.0": {"source": "file:" + mod_file},
+                "1.2.3": {"source": "file:" + mod_file},
+                "2.0.0": {"source": "file:" + mod_file}
+            }
+        }
+    }
+}
+write_file(reg_file, json_pretty(reg_obj))
+
+let subpkg_entry = "/home/subhobhai943/Github/subpkg/subpkg.sb"
+
+# 1. subpkg new
+let r_new = exec("cd " + shell_quote(tmp) + " && subi " + shell_quote(subpkg_entry) + " new my_app 2>&1")
+assert_eq(r_new.code, 0, "subpkg new exits 0")
+assert_true(file_exists(path_join([tmp, "my_app", "sub.json"])), "sub.json created")
+
+let app_dir = path_join([tmp, "my_app"])
+
+# 2. subpkg add from registry with ^1.0.0
+let r_add = exec("cd " + shell_quote(app_dir) + " && SUBPKG_REGISTRY=" + shell_quote(reg_file) + " subi " + shell_quote(subpkg_entry) + " add greeter@^1.0.0 2>&1")
+assert_eq(r_add.code, 0, "subpkg add registry exits 0")
+assert_true(file_exists(path_join([app_dir, ".sub_pkgs", "sb", "greeter.sb"])), "greeter.sb installed in .sub_pkgs/sb")
+assert_true(file_exists(path_join([app_dir, "sub.lock"])), "sub.lock created")
+
+let lock_data = json_parse(read_file(path_join([app_dir, "sub.lock"])))
+assert_eq(lock_data["packages"]["greeter"]["version"], "1.2.3", "semver ^1.0.0 resolved to 1.2.3")
+
+# 3. Verify subi can import the installed package from .sub_pkgs/sb/
+write_file(path_join([app_dir, "src", "main.sb"]), "import \"greeter\"\nprintln(greet(\"subpkg\"))\n")
+let r_run = exec("cd " + shell_quote(app_dir) + " && subi " + shell_quote(subpkg_entry) + " run 2>&1")
+assert_eq(r_run.code, 0, "subpkg run exits 0")
+assert_true(contains(r_run.out, "hi, subpkg"), "subpkg run imported greeter from .sub_pkgs/sb")
+
+# 4. subpkg test
+let r_test = exec("cd " + shell_quote(app_dir) + " && subi " + shell_quote(subpkg_entry) + " test 2>&1")
+assert_eq(r_test.code, 0, "subpkg test exits 0")
+
+# 5. subpkg remove
+let r_rm = exec("cd " + shell_quote(app_dir) + " && subi " + shell_quote(subpkg_entry) + " remove greeter 2>&1")
+assert_eq(r_rm.code, 0, "subpkg remove exits 0")
+assert_false(file_exists(path_join([app_dir, ".sub_pkgs", "sb", "greeter.sb"])), "greeter.sb removed")
+
+remove_tree(tmp)
+summary()

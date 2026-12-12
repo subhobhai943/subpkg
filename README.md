@@ -17,11 +17,9 @@ Run directly with `subi`:
 subi subpkg.sb --help
 ```
 
-Or use the wrapper / install system-wide:
+Or install system-wide via `make install`:
 
 ```bash
-./bin/subpkg --help
-# or
 sudo make install
 subpkg --help
 ```

@@ -70,7 +70,8 @@ let reg_obj = {
 }
 write_file(reg_file, json_pretty(reg_obj))
 
-let subpkg_entry = "/home/subhobhai943/Github/subpkg/subpkg.sb"
+let cwd_res = exec("pwd")
+let subpkg_entry = path_join([trim(cwd_res.out), "subpkg.sb"])
 
 # 1. subpkg new
 let r_new = exec("cd " + shell_quote(tmp) + " && subi " + shell_quote(subpkg_entry) + " new my_app 2>&1")

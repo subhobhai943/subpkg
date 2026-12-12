@@ -43,8 +43,8 @@ jobs:
 
       - name: Run subpkg CLI smoke checks
         run: |
-          ./bin/subpkg --version
-          ./bin/subpkg --help
+          subi subpkg.sb --version
+          subi subpkg.sb --help
 
       - name: Run subpkg test suite
         run: make test
@@ -61,7 +61,7 @@ jobs:
         run: |
           mkdir -p dist
           tar -czf "dist/subpkg-${{ runner.os }}.tar.gz" \
-            subpkg.sb src/ bin/ Makefile README.md .gitignore \
+            subpkg.sb src/ Makefile README.md LICENSE .gitignore \
             $( [ -f build/subpkg ] && echo "build/subpkg" || true )
 
       - name: Upload subpkg artifact

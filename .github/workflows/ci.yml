@@ -1,0 +1,71 @@
+name: CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: Build sub-lang & test subpkg (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+
+    steps:
+      - name: Checkout subpkg
+        uses: actions/checkout@v4
+
+      - name: Download sub-lang compiler source
+        run: |
+          git clone --depth 1 https://github.com/subhobhai943/sub-lang.git /tmp/sub-lang
+
+      - name: Build & install sub-lang from source
+        run: |
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            JOBS=$(nproc)
+          else
+            JOBS=$(sysctl -n hw.ncpu)
+          fi
+          make -C /tmp/sub-lang -j"$JOBS" all
+          sudo make -C /tmp/sub-lang install
+          which sub subc subi
+
+      - name: Run subpkg CLI smoke checks
+        run: |
+          ./bin/subpkg --version
+          ./bin/subpkg --help
+
+      - name: Run subpkg test suite
+        run: make test
+
+      - name: Compile subpkg with subc (--via-c)
+        id: compile_subpkg
+        continue-on-error: true
+        run: |
+          mkdir -p build
+          subc subpkg.sb --via-c -o build/subpkg
+          ./build/subpkg --version
+
+      - name: Package subpkg distribution
+        run: |
+          mkdir -p dist
+          tar -czf "dist/subpkg-${{ runner.os }}.tar.gz" \
+            subpkg.sb src/ bin/ Makefile README.md .gitignore \
+            $( [ -f build/subpkg ] && echo "build/subpkg" || true )
+
+      - name: Upload subpkg artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: subpkg-${{ runner.os }}
+          path: dist/subpkg-*.tar.gz

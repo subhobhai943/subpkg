@@ -175,7 +175,10 @@ fn _pretty_json_val(val, depth: int): string {
         return "null"
     }
     if t == "bool" {
-        return val ? "true" : "false"
+        if val == true {
+            return "true"
+        }
+        return "false"
     }
     if t == "int" || t == "float" {
         return str(val)

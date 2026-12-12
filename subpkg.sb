@@ -8,7 +8,7 @@ import "cli"
 import "src/utils"
 import "src/commands"
 
-fn main() {
+fn subpkg_main() {
     let argv = args()
 
     if len(argv) == 0 || cli_has_flag(argv, "--help", "-h") {
@@ -67,4 +67,4 @@ fn main() {
     }
 }
 
-main()
+subpkg_main()

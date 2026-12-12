@@ -50,8 +50,6 @@ jobs:
         run: make test
 
       - name: Compile subpkg with subc (--via-c)
-        id: compile_subpkg
-        continue-on-error: true
         run: |
           mkdir -p build
           subc subpkg.sb --via-c -o build/subpkg

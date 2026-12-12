@@ -356,7 +356,10 @@ fn cmd_run(argv) {
             push(rest, shell_quote(pos[j]))
             j = j + 1
         }
-        let full_cmd = len(rest) > 0 ? (script_cmd + " " + join(rest, " ")) : script_cmd
+        let full_cmd = str(script_cmd)
+        if len(rest) > 0 {
+            full_cmd = full_cmd + " " + join(rest, " ")
+        }
         log_info("Running script '" + pos[1] + "': " + full_cmd)
         let res = exec(full_cmd)
         if len(res.out) > 0 {

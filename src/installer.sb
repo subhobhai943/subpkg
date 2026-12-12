@@ -95,6 +95,7 @@ fn parse_dep_spec(raw_spec: string) {
 
 # Load registry index if configured via $SUBPKG_REGISTRY or ~/.sub_pkgs/registry.json
 fn load_registry() {
+    let empty = {}
     let reg_loc = env("SUBPKG_REGISTRY")
     if len(reg_loc) == 0 {
         let local_reg = path_join([global_pkg_root(), "registry.json"])
@@ -103,28 +104,34 @@ fn load_registry() {
         }
     }
     if len(reg_loc) == 0 {
-        return null
+        return empty
     }
     if starts_with(reg_loc, "https://") {
         let res = https_get(reg_loc)
         if res != null && has_key(res, "status") && res["status"] == 200 {
-            return json_parse(res["body"])
+            let parsed = json_parse(res["body"])
+            if type(parsed) == "object" {
+                return parsed
+            }
         }
-        return null
+        return empty
     }
     if file_exists(reg_loc) {
         let raw = read_file(reg_loc)
         if raw != null {
-            return json_parse(raw)
+            let parsed = json_parse(raw)
+            if type(parsed) == "object" {
+                return parsed
+            }
         }
     }
-    return null
+    return empty
 }
 
 # Resolve a registry package + constraint to {"version": ..., "source": ...}
 fn resolve_from_registry(name: string, constraint: string) {
     let reg = load_registry()
-    if reg == null || !has_key(reg, "packages") {
+    if !has_key(reg, "packages") {
         return null
     }
     let pkgs = reg["packages"]

@@ -164,9 +164,92 @@ fn resolve_from_registry(name: string, constraint: string) {
     return {"version": best_ver, "source": src}
 }
 
-# Install a single package by name and source into pkg_root (e.g. .sub_pkgs/sb)
+# Resolve a relative local source inside a dependency's sub.json against base_dir
+fn resolve_relative_source(source: string, base_dir: string): string {
+    let s = trim(source)
+    if starts_with(s, "file:./") || starts_with(s, "file:../") {
+        let rel = substring(s, 5, len(s))
+        return "file:" + path_join([base_dir, rel])
+    }
+    if starts_with(s, "./") || starts_with(s, "../") {
+        return "file:" + path_join([base_dir, s])
+    }
+    return s
+}
+
+# Normalize github:/sb: shorthand specs that may appear directly in sub.json
+fn normalize_source_spec(raw_source: string): string {
+    let s = trim(raw_source)
+    if starts_with(s, "sb:") || starts_with(s, "github:") {
+        let p = parse_dep_spec(s)
+        return p["source"]
+    }
+    return s
+}
+
+# Search configured registry for packages matching query (case-insensitive)
+fn search_registry(query: string) {
+    let reg = load_registry()
+    let results = []
+    if !has_key(reg, "packages") || type(reg["packages"]) != "object" {
+        return results
+    }
+    let q = lower(trim(query))
+    let pkgs = reg["packages"]
+    let names = sort_strings(keys(pkgs))
+    for name in names {
+        if len(q) > 0 && !contains(lower(name), q) {
+            continue
+        }
+        let entry = pkgs[name]
+        let latest = ""
+        let src = ""
+        if type(entry) == "object" && has_key(entry, "versions") && type(entry["versions"]) == "object" {
+            let versions = entry["versions"]
+            for v in keys(versions) {
+                if semver_valid(v) {
+                    if len(latest) == 0 || semver_compare(v, latest) > 0 {
+                        latest = v
+                    }
+                }
+            }
+            if len(latest) > 0 {
+                let v_obj = versions[latest]
+                if type(v_obj) == "object" && has_key(v_obj, "source") {
+                    src = str(v_obj["source"])
+                } else {
+                    src = str(v_obj)
+                }
+            }
+        }
+        push(results, {"name": name, "version": latest, "source": src})
+    }
+    return results
+}
+
+# Swap a staged directory/file into destination path safely
+fn _swap_staged_dir(stage_dir: string, dest_dir: string) {
+    if file_exists(dest_dir) {
+        remove_tree(dest_dir)
+    }
+    if !copy_dir_tree(stage_dir, dest_dir) {
+        remove_tree(stage_dir)
+        fail("Failed to finalize package directory: " + dest_dir)
+    }
+    remove_tree(stage_dir)
+}
+
+fn _swap_staged_file(stage_file: string, dest_file: string) {
+    write_bytes(dest_file, read_bytes(stage_file))
+    if file_exists(stage_file) {
+        remove(stage_file)
+    }
+}
+
+# Install a single package by name and source into pkg_root (e.g. .sub_pkgs/sb).
+# If lock_out is an object, transitive dependencies are also recorded in lock_out.
 # Returns {"name": ..., "version": ..., "source": ..., "integrity": ..., "path": ...}
-fn install_single_pkg(name: string, source: string, pkg_root: string, visited) {
+fn install_single_pkg(name: string, source: string, pkg_root: string, visited, lock_out) {
     if !is_valid_pkg_name(name) {
         fail("Invalid package name: '" + name + "'")
     }
@@ -181,76 +264,99 @@ fn install_single_pkg(name: string, source: string, pkg_root: string, visited) {
 
     let resolved_source = source
     let resolved_version = "0.0.0"
+    let effective_source = normalize_source_spec(source)
 
     # Resolve registry spec before marking visited
-    let is_local = starts_with(source, "file:") || starts_with(source, "./") || starts_with(source, "../") || starts_with(source, "/") || file_exists(source)
-    let is_http = starts_with(source, "https://") || starts_with(source, "http://")
-    let is_git = starts_with(source, "git+") || (is_http && ends_with(source, ".git"))
+    let is_local = starts_with(effective_source, "file:") || starts_with(effective_source, "./") || starts_with(effective_source, "../") || starts_with(effective_source, "/") || file_exists(effective_source)
+    let is_http = starts_with(effective_source, "https://") || starts_with(effective_source, "http://")
+    let is_git = starts_with(effective_source, "git+") || (is_http && ends_with(effective_source, ".git"))
     if !is_local && !is_http && !is_git {
-        let reg_res = resolve_from_registry(name, source)
+        let reg_res = resolve_from_registry(name, effective_source)
         if reg_res == null {
-            fail("Package '" + name + "' (" + source + ") not found. Provide a local path, git+https:// URL, https://...sb URL, or configure $SUBPKG_REGISTRY.")
+            fail("Package '" + name + "' (" + effective_source + ") not found. Provide a local path, git+https:// URL, https://...sb URL, or configure $SUBPKG_REGISTRY.")
         }
         resolved_version = reg_res["version"]
-        source = reg_res["source"]
+        effective_source = normalize_source_spec(reg_res["source"])
     }
 
     visited[name] = true
 
     # 1. Local file/dir
-    if starts_with(source, "file:") || starts_with(source, "./") || starts_with(source, "../") || starts_with(source, "/") || file_exists(source) {
-        let local_path = starts_with(source, "file:") ? substring(source, 5, len(source)) : source
+    if starts_with(effective_source, "file:") || starts_with(effective_source, "./") || starts_with(effective_source, "../") || starts_with(effective_source, "/") || file_exists(effective_source) {
+        let local_path = starts_with(effective_source, "file:") ? substring(effective_source, 5, len(effective_source)) : effective_source
         if !file_exists(local_path) {
             fail("Local package path not found: " + local_path)
         }
         if is_dir(local_path) {
             let dest_dir = path_join([pkg_root, name])
-            if file_exists(dest_dir) {
-                remove_tree(dest_dir)
+            let stage_dir = path_join([pkg_root, ".tmp-" + name])
+            if file_exists(stage_dir) {
+                remove_tree(stage_dir)
             }
-            if !copy_dir_tree(local_path, dest_dir) {
+            if !copy_dir_tree(local_path, stage_dir) {
                 fail("Failed to copy local package directory: " + local_path)
             }
+            _swap_staged_dir(stage_dir, dest_dir)
             let sub_json = path_join([dest_dir, "sub.json"])
             if file_exists(sub_json) {
                 let m = read_manifest_from(sub_json)
                 if m != null && has_key(m, "version") {
                     resolved_version = m["version"]
                 }
-                # Install transitive dependencies
+                # Install and lock transitive dependencies (recorded recursively via lock_out)
                 let deps = m["dependencies"]
-                for dep_name in keys(deps) {
-                    install_single_pkg(dep_name, deps[dep_name], pkg_root, visited)
+                for dep_name in sort_strings(keys(deps)) {
+                    let dep_src = resolve_relative_source(deps[dep_name], local_path)
+                    install_single_pkg(dep_name, dep_src, pkg_root, visited, lock_out)
                 }
             }
             let integrity = compute_pkg_integrity(dest_dir)
-            return {"name": name, "version": resolved_version, "source": resolved_source, "integrity": integrity, "path": dest_dir}
+            let info = {"name": name, "version": resolved_version, "source": resolved_source, "integrity": integrity, "path": dest_dir}
+            if lock_out != null && type(lock_out) == "object" {
+                lockfile_set_pkg(lock_out, name, resolved_source, resolved_version, integrity)
+            }
+            return info
         } else {
             let dest_file = path_join([pkg_root, name + ".sb"])
-            write_bytes(dest_file, read_bytes(local_path))
+            let stage_file = path_join([pkg_root, ".tmp-" + name + ".sb"])
+            write_bytes(stage_file, read_bytes(local_path))
+            _swap_staged_file(stage_file, dest_file)
             let integrity = compute_pkg_integrity(dest_file)
-            return {"name": name, "version": resolved_version, "source": resolved_source, "integrity": integrity, "path": dest_file}
+            let info = {"name": name, "version": resolved_version, "source": resolved_source, "integrity": integrity, "path": dest_file}
+            if lock_out != null && type(lock_out) == "object" {
+                lockfile_set_pkg(lock_out, name, resolved_source, resolved_version, integrity)
+            }
+            return info
         }
     }
 
     # 2. Direct HTTPS .sb file
-    if (starts_with(source, "https://") || starts_with(source, "http://")) && ends_with(source, ".sb") {
-        if !is_safe_url(source) {
-            fail("Unsafe package URL: " + source)
+    if (starts_with(effective_source, "https://") || starts_with(effective_source, "http://")) && ends_with(effective_source, ".sb") {
+        if !is_safe_url(effective_source) {
+            fail("Unsafe package URL: " + effective_source)
         }
         let dest_file = path_join([pkg_root, name + ".sb"])
-        log_info("Downloading " + name + " from " + source + "...")
-        let dl = https_download_file(source, dest_file)
-        if dl == null || (has_key(dl, "status") && dl["status"] >= 400) {
-            fail("Failed to download package from " + source)
+        let stage_file = path_join([pkg_root, ".tmp-" + name + ".sb"])
+        log_info("Downloading " + name + " from " + effective_source + "...")
+        let dl = https_download_file(effective_source, stage_file)
+        if dl == null || (has_key(dl, "status") && dl["status"] >= 400) || !file_exists(stage_file) {
+            if file_exists(stage_file) {
+                remove(stage_file)
+            }
+            fail("Failed to download package from " + effective_source)
         }
+        _swap_staged_file(stage_file, dest_file)
         let integrity = compute_pkg_integrity(dest_file)
-        return {"name": name, "version": resolved_version, "source": resolved_source, "integrity": integrity, "path": dest_file}
+        let info = {"name": name, "version": resolved_version, "source": resolved_source, "integrity": integrity, "path": dest_file}
+        if lock_out != null && type(lock_out) == "object" {
+            lockfile_set_pkg(lock_out, name, resolved_source, resolved_version, integrity)
+        }
+        return info
     }
 
     # 3. Git repository (git+https://... or https://...git)
-    if starts_with(source, "git+") || ((starts_with(source, "https://") || starts_with(source, "http://")) && ends_with(source, ".git")) {
-        let clean = starts_with(source, "git+") ? substring(source, 4, len(source)) : source
+    if starts_with(effective_source, "git+") || ((starts_with(effective_source, "https://") || starts_with(effective_source, "http://")) && ends_with(effective_source, ".git")) {
+        let clean = starts_with(effective_source, "git+") ? substring(effective_source, 4, len(effective_source)) : effective_source
         let hash_idx = find(clean, "#")
         let git_url = clean
         let git_ref = ""
@@ -262,23 +368,28 @@ fn install_single_pkg(name: string, source: string, pkg_root: string, visited) {
             fail("Unsafe git URL: " + git_url)
         }
         let dest_dir = path_join([pkg_root, name])
-        if file_exists(dest_dir) {
-            remove_tree(dest_dir)
+        let stage_dir = path_join([pkg_root, ".tmp-" + name])
+        if file_exists(stage_dir) {
+            remove_tree(stage_dir)
         }
         let cmd = "git clone --depth 1 "
         if len(git_ref) > 0 {
-            if !is_valid_pkg_name(git_ref) {
+            if !is_valid_git_ref(git_ref) {
                 fail("Invalid git ref: " + git_ref)
             }
             cmd = cmd + "--branch " + shell_quote(git_ref) + " "
             resolved_version = git_ref
         }
-        cmd = cmd + shell_quote(git_url) + " " + shell_quote(dest_dir) + " 2>&1"
+        cmd = cmd + shell_quote(git_url) + " " + shell_quote(stage_dir) + " 2>&1"
         log_info("Cloning " + name + " from " + git_url + "...")
         let res = exec(cmd)
         if res.code != 0 {
+            if file_exists(stage_dir) {
+                remove_tree(stage_dir)
+            }
             fail("git clone failed for " + git_url + ":\n" + res.out)
         }
+        _swap_staged_dir(stage_dir, dest_dir)
         let sub_json = path_join([dest_dir, "sub.json"])
         if file_exists(sub_json) {
             let m = read_manifest_from(sub_json)
@@ -286,12 +397,17 @@ fn install_single_pkg(name: string, source: string, pkg_root: string, visited) {
                 resolved_version = m["version"]
             }
             let deps = m["dependencies"]
-            for dep_name in keys(deps) {
-                install_single_pkg(dep_name, deps[dep_name], pkg_root, visited)
+            for dep_name in sort_strings(keys(deps)) {
+                let dep_src = resolve_relative_source(deps[dep_name], dest_dir)
+                install_single_pkg(dep_name, dep_src, pkg_root, visited, lock_out)
             }
         }
         let integrity = compute_pkg_integrity(dest_dir)
-        return {"name": name, "version": resolved_version, "source": resolved_source, "integrity": integrity, "path": dest_dir}
+        let info = {"name": name, "version": resolved_version, "source": resolved_source, "integrity": integrity, "path": dest_dir}
+        if lock_out != null && type(lock_out) == "object" {
+            lockfile_set_pkg(lock_out, name, resolved_source, resolved_version, integrity)
+        }
+        return info
     }
 
     fail("Unsupported package source for '" + name + "': " + source)

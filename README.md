@@ -72,16 +72,20 @@ subpkg add -g github:user/repo
 
 | Command | Description |
 |---|---|
-| `subpkg install` (`i`) | Install all dependencies from `sub.json` and update `sub.lock` |
+| `subpkg install [--frozen-lockfile\|--prod]` (`i`) | Install all dependencies from `sub.json` and update `sub.lock` (or fail on mismatch with `--frozen-lockfile`) |
 | `subpkg remove <name>` (`rm`) | Uninstall a package and remove it from `sub.json` / `sub.lock` |
-| `subpkg update [name]` | Re-resolve and update installed packages |
-| `subpkg list` (`ls`) | Show declared dependencies and installed packages |
+| `subpkg update [name]` | Re-resolve and update installed packages safely (stages before replacing) |
+| `subpkg verify` | Verify installed packages against SHA-256 integrity hashes in `sub.lock` |
+| `subpkg outdated [--json]` | Compare locked registry package versions against wanted and latest versions |
+| `subpkg tree [--prod] [--depth n]` | Display the resolved dependency tree |
+| `subpkg search [query]` | Search packages in the configured registry |
+| `subpkg list [--json]` (`ls`) | Show declared dependencies, lockfile versions, and installed packages |
 | `subpkg info <name>` | Inspect an installed package |
-| `subpkg run [script\|args]` | Run `main` entrypoint or a named script in `sub.json` |
+| `subpkg run [script\|-- args]` | Run `main` entrypoint or a named script in `sub.json` (forwards flags including `--help`) |
 | `subpkg build [--native\|--via-c\|--target <t>]` | Compile `main` using `subc` |
-| `subpkg test` | Run all `.sb` test files in `tests/` |
+| `subpkg test [pattern]` | Run `.sb` test files in `tests/` (with optional substring filter) |
 | `subpkg check` | Run `sub --check` across project sources |
-| `subpkg clean [--all]` | Remove `build/` (and `.sub_pkgs/` with `--all`) |
+| `subpkg clean [--all]` | Remove `build/` and stale staging entries (plus `.sub_pkgs/` with `--all`) |
 
 ## Registry Configuration
 

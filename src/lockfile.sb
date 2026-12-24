@@ -45,14 +45,14 @@ fn compute_pkg_integrity(pkg_path: string): string {
         return ""
     }
     if !is_dir(pkg_path) {
-        let content = read_file(pkg_path)
-        if content == null {
+        let h = sha256_file(pkg_path)
+        if len(h) == 0 {
             return ""
         }
-        return "sha256-" + sha256(content)
+        return "sha256-" + h
     }
-    # Hash directory entries deterministically by concatenating filenames and contents
-    let entries = list_dir(pkg_path)
+    # Hash directory entries deterministically by sorting filenames and hashing contents
+    let entries = sort_strings(list_dir(pkg_path))
     let acc = ""
     for entry in entries {
         if entry == ".git" || entry == ".sub_pkgs" {
@@ -62,13 +62,27 @@ fn compute_pkg_integrity(pkg_path: string): string {
         if is_dir(child) {
             acc = acc + entry + ":" + compute_pkg_integrity(child) + "\n"
         } else {
-            let txt = read_file(child)
-            if txt != null {
-                acc = acc + entry + ":" + sha256(txt) + "\n"
+            let fh = sha256_file(child)
+            if len(fh) > 0 {
+                acc = acc + entry + ":" + fh + "\n"
             }
         }
     }
     return "sha256-" + sha256(acc)
+}
+
+fn lockfile_has_pkg(lock, name: string): bool {
+    if !has_key(lock, "packages") || type(lock["packages"]) != "object" {
+        return false
+    }
+    return has_key(lock["packages"], name)
+}
+
+fn verify_pkg_integrity(pkg_path: string, expected: string): bool {
+    if len(expected) == 0 || !file_exists(pkg_path) {
+        return false
+    }
+    return compute_pkg_integrity(pkg_path) == expected
 }
 
 fn lockfile_set_pkg(lock, name: string, source: string, version: string, integrity: string) {

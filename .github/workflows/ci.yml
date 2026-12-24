@@ -28,7 +28,7 @@ jobs:
 
       - name: Download sub-lang compiler source
         run: |
-          git clone --depth 1 https://github.com/subhobhai943/sub-lang.git /tmp/sub-lang
+          git clone --depth 1 --recursive https://github.com/subhobhai943/SUB-LANG.git /tmp/sub-lang
 
       - name: Build & install sub-lang from source
         run: |

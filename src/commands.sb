@@ -36,6 +36,9 @@ fn print_help() {
     println("  verify                   Verify installed packages against sub.lock SHA-256 hashes")
     println("  outdated [--json]        Show registry dependencies with newer versions available")
     println("  tree [--prod] [--depth n] Display the dependency tree")
+    println("  why <name>               Explain why a package is installed")
+    println("  doctor                   Check toolchain, registry, manifest, and lockfile health")
+    println("  pack [--registry-entry]  Validate package manifest and compute release integrity")
     println("  search [query]           Search packages in the configured registry")
     println("  list [--json] [-g]       List dependencies and installed packages (alias: ls)")
     println("  info <name> [-g]         Show details for an installed or declared package")
@@ -45,6 +48,8 @@ fn print_help() {
     println("  --dev                    Save dependency to devDependencies (with add)")
     println("  --prod                   Skip devDependencies (with install, tree)")
     println("  --frozen-lockfile        Fail if sub.lock is missing or integrity mismatches")
+    println("  --dry-run                Preview updates without changing files (with update)")
+    println("  --registry-entry         Emit a registry.json snippet (with pack)")
     println("  --json                   Emit machine-readable JSON output (with list, outdated)")
     println("  -v, --verbose            Enable verbose logging")
     println("  -h, --help               Show this help message")
@@ -211,18 +216,27 @@ fn cmd_install(argv, is_global: bool) {
 
     let deps = m["dependencies"]
     for name in sort_strings(keys(deps)) {
+        let declared_spec = str(deps[name])
         if frozen && !lockfile_has_pkg(lock, name) {
             fail("sub.lock is out of sync: missing dependency '" + name + "'")
         }
+        # Reproducible pinning: reuse locked version when it still satisfies declared SemVer range
+        let install_spec = declared_spec
+        if _is_registry_spec(declared_spec) && lockfile_has_pkg(lock, name) && has_key(lock["packages"][name], "version") {
+            let lv = str(lock["packages"][name]["version"])
+            if semver_valid(lv) && semver_satisfies(lv, declared_spec) {
+                install_spec = lv
+            }
+        }
         let expected_int = frozen ? str(lock["packages"][name]["integrity"]) : ""
         let lock_arg = frozen ? null : lock
-        let info = install_single_pkg(name, deps[name], pkg_root, visited, lock_arg)
+        let info = install_single_pkg(name, install_spec, pkg_root, visited, lock_arg)
         if info != null {
             if frozen && info["integrity"] != expected_int {
                 fail("Integrity mismatch for '" + name + "': expected " + expected_int + ", got " + info["integrity"])
             }
             if !frozen {
-                lockfile_set_pkg(lock, info["name"], info["source"], info["version"], info["integrity"])
+                lockfile_set_pkg(lock, info["name"], declared_spec, info["version"], info["integrity"])
             }
             log_ok("Installed " + info["name"] + " (" + info["version"] + ")")
             count = count + 1
@@ -232,18 +246,26 @@ fn cmd_install(argv, is_global: bool) {
     if !prod_only {
         let dev_deps = m["devDependencies"]
         for name in sort_strings(keys(dev_deps)) {
+            let declared_spec = str(dev_deps[name])
             if frozen && !lockfile_has_pkg(lock, name) {
                 fail("sub.lock is out of sync: missing devDependency '" + name + "'")
             }
+            let install_spec = declared_spec
+            if _is_registry_spec(declared_spec) && lockfile_has_pkg(lock, name) && has_key(lock["packages"][name], "version") {
+                let lv = str(lock["packages"][name]["version"])
+                if semver_valid(lv) && semver_satisfies(lv, declared_spec) {
+                    install_spec = lv
+                }
+            }
             let expected_int = frozen ? str(lock["packages"][name]["integrity"]) : ""
             let lock_arg = frozen ? null : lock
-            let info = install_single_pkg(name, dev_deps[name], pkg_root, visited, lock_arg)
+            let info = install_single_pkg(name, install_spec, pkg_root, visited, lock_arg)
             if info != null {
                 if frozen && info["integrity"] != expected_int {
                     fail("Integrity mismatch for '" + name + "': expected " + expected_int + ", got " + info["integrity"])
                 }
                 if !frozen {
-                    lockfile_set_pkg(lock, info["name"], info["source"], info["version"], info["integrity"])
+                    lockfile_set_pkg(lock, info["name"], declared_spec, info["version"], info["integrity"])
                 }
                 log_ok("Installed devDependency " + info["name"] + " (" + info["version"] + ")")
                 count = count + 1
@@ -263,6 +285,7 @@ fn cmd_install(argv, is_global: bool) {
 
 fn cmd_update(argv, is_global: bool) {
     let pos = cli_positionals(argv)
+    let dry_run = cli_has_flag(argv, "--dry-run", "")
     let pkg_root = sb_pkg_dir(is_global)
     if is_global {
         fail("Use 'subpkg add -g <spec>' to update global packages.")
@@ -286,23 +309,51 @@ fn cmd_update(argv, is_global: bool) {
     for name in targets {
         let src = ""
         if has_key(m["dependencies"], name) {
-            src = m["dependencies"][name]
+            src = str(m["dependencies"][name])
         } elif has_key(m["devDependencies"], name) {
-            src = m["devDependencies"][name]
+            src = str(m["devDependencies"][name])
         } else {
             log_warn("'" + name + "' is not in sub.json")
+            continue
+        }
+        let prev_ver = ""
+        if lockfile_has_pkg(lock, name) && has_key(lock["packages"][name], "version") {
+            prev_ver = str(lock["packages"][name]["version"])
+        }
+        if dry_run {
+            let next_ver = src
+            if _is_registry_spec(src) {
+                let reg_res = resolve_from_registry(name, src)
+                if reg_res != null {
+                    next_ver = str(reg_res["version"])
+                }
+            }
+            if len(prev_ver) > 0 && prev_ver != next_ver {
+                log_info("Would update " + name + ": " + prev_ver + " -> " + next_ver)
+            } else {
+                log_info("Would refresh " + name + " (" + next_ver + ")")
+            }
+            updated = updated + 1
             continue
         }
         # install_single_pkg stages before swapping so a failed update preserves the existing package
         let info = install_single_pkg(name, src, pkg_root, visited, lock)
         if info != null {
-            lockfile_set_pkg(lock, info["name"], info["source"], info["version"], info["integrity"])
-            log_ok("Updated " + info["name"] + " (" + info["version"] + ")")
+            lockfile_set_pkg(lock, info["name"], src, info["version"], info["integrity"])
+            if len(prev_ver) > 0 && prev_ver != info["version"] {
+                log_ok("Updated " + info["name"] + " (" + prev_ver + " -> " + info["version"] + ")")
+            } else {
+                log_ok("Updated " + info["name"] + " (" + info["version"] + ")")
+            }
             updated = updated + 1
         }
     }
-    write_lockfile(lock)
-    log_info("Updated " + str(updated) + " package(s).")
+    if !dry_run {
+        write_lockfile(lock)
+        log_info("Updated " + str(updated) + " package(s).")
+    } else {
+        log_info("Dry run complete (" + str(updated) + " package(s) checked).")
+    }
 }
 
 fn cmd_verify(argv) {
@@ -544,6 +595,208 @@ fn cmd_outdated(argv) {
     }
 }
 
+fn _find_why_paths(cur_name: string, cur_spec: string, target: string, pkg_root: string, chain, seen, results) {
+    let next_chain = []
+    let i = 0
+    while i < len(chain) {
+        push(next_chain, chain[i])
+        i = i + 1
+    }
+    push(next_chain, cur_name + "@" + cur_spec)
+    if cur_name == target {
+        push(results, join(next_chain, " -> "))
+        return null
+    }
+    if has_key(seen, cur_name) && seen[cur_name] == true {
+        return null
+    }
+    let dir_p = path_join([pkg_root, cur_name])
+    let sub_json = path_join([dir_p, "sub.json"])
+    if is_dir(dir_p) && file_exists(sub_json) {
+        let m = read_manifest_from(sub_json)
+        if m != null && has_key(m, "dependencies") && type(m["dependencies"]) == "object" {
+            seen[cur_name] = true
+            let deps = m["dependencies"]
+            for dep_name in sort_strings(keys(deps)) {
+                _find_why_paths(dep_name, str(deps[dep_name]), target, pkg_root, next_chain, seen, results)
+            }
+            seen[cur_name] = false
+        }
+    }
+}
+
+fn cmd_why(argv) {
+    let pos = cli_positionals(argv)
+    if len(pos) < 2 {
+        fail("Usage: subpkg why <package-name>")
+    }
+    let target = pos[1]
+    if !is_valid_pkg_name(target) {
+        fail("Invalid package name: '" + target + "'")
+    }
+    let m = read_manifest()
+    let pkg_root = sb_pkg_dir(false)
+    let root_label = m["name"] + "@" + m["version"]
+    let results = []
+
+    for k in sort_strings(keys(m["dependencies"])) {
+        let seen = {}
+        _find_why_paths(k, str(m["dependencies"][k]), target, pkg_root, [root_label], seen, results)
+    }
+    for k in sort_strings(keys(m["devDependencies"])) {
+        let seen = {}
+        _find_why_paths(k, str(m["devDependencies"][k]) + " (dev)", target, pkg_root, [root_label], seen, results)
+    }
+
+    if len(results) == 0 {
+        fail("Package '" + target + "' is not required by " + root_label + ".")
+    }
+    for line in results {
+        println(line)
+    }
+}
+
+fn cmd_doctor(argv) {
+    let issues = 0
+    let warnings = 0
+
+    let tools = ["sub", "subc", "subi", "git"]
+    for t in tools {
+        let res = exec("command -v " + shell_quote(t) + " 2>/dev/null")
+        if res.code == 0 && len(trim(res.out)) > 0 {
+            log_ok(t + " found: " + trim(res.out))
+        } elif t == "git" {
+            log_warn("git not found on PATH (needed only for github:/git+https:// dependencies)")
+            warnings = warnings + 1
+        } else {
+            log_err(t + " not found on PATH")
+            issues = issues + 1
+        }
+    }
+
+    let reg_env = env("SUBPKG_REGISTRY")
+    let local_reg = path_join([global_pkg_root(), "registry.json"])
+    if len(reg_env) > 0 {
+        log_ok("Registry configured via SUBPKG_REGISTRY: " + reg_env)
+    } elif file_exists(local_reg) {
+        log_ok("Local registry found: " + local_reg)
+    } else {
+        log_warn("No registry configured (set SUBPKG_REGISTRY or create " + local_reg + ")")
+        warnings = warnings + 1
+    }
+
+    if manifest_exists() {
+        let m = read_manifest()
+        if !is_valid_pkg_name(m["name"]) {
+            log_err("Invalid project name in sub.json: '" + m["name"] + "'")
+            issues = issues + 1
+        } elif !semver_valid(m["version"]) {
+            log_err("Invalid semver version in sub.json: '" + m["version"] + "'")
+            issues = issues + 1
+        } else {
+            log_ok("sub.json valid: " + m["name"] + "@" + m["version"])
+        }
+        if !file_exists(m["main"]) {
+            log_warn("Entrypoint '" + m["main"] + "' not found")
+            warnings = warnings + 1
+        } else {
+            log_ok("Entrypoint exists: " + m["main"])
+        }
+
+        if file_exists(LOCKFILE_NAME) {
+            let lock = read_lockfile()
+            let pkgs = lock["packages"]
+            let pkg_root = sb_pkg_dir(false)
+            for k in sort_strings(keys(m["dependencies"])) {
+                if !has_key(pkgs, k) {
+                    log_err("sub.lock is missing dependency '" + k + "'")
+                    issues = issues + 1
+                }
+            }
+            for k in sort_strings(keys(pkgs)) {
+                let dir_p = path_join([pkg_root, k])
+                let file_p = path_join([pkg_root, k + ".sb"])
+                let target = is_dir(dir_p) ? dir_p : (file_exists(file_p) ? file_p : "")
+                let expected = has_key(pkgs[k], "integrity") ? str(pkgs[k]["integrity"]) : ""
+                if len(target) == 0 {
+                    log_err("Locked package '" + k + "' is not installed")
+                    issues = issues + 1
+                } elif !verify_pkg_integrity(target, expected) {
+                    log_err("Integrity mismatch for '" + k + "'")
+                    issues = issues + 1
+                }
+            }
+            if is_dir(pkg_root) {
+                for item in sort_strings(list_dir(pkg_root)) {
+                    if starts_with(item, ".tmp-") {
+                        log_warn("Stale staging entry in " + pkg_root + ": " + item + " (run 'subpkg clean')")
+                        warnings = warnings + 1
+                    }
+                }
+            }
+        } else {
+            log_warn("No sub.lock found (run 'subpkg install' to generate one)")
+            warnings = warnings + 1
+        }
+    } else {
+        log_info("No sub.json in current directory (environment check only)")
+    }
+
+    if issues > 0 {
+        fail("Doctor found " + str(issues) + " issue(s) and " + str(warnings) + " warning(s).")
+    }
+    log_ok("Doctor check passed (" + str(warnings) + " warning(s)).")
+}
+
+fn cmd_pack(argv) {
+    let as_reg = cli_has_flag(argv, "--registry-entry", "")
+    let m = read_manifest()
+    let name = str(m["name"])
+    let version = str(m["version"])
+    let entry = str(m["main"])
+    if !is_valid_pkg_name(name) {
+        fail("Invalid package name in sub.json: '" + name + "'")
+    }
+    if !semver_valid(version) {
+        fail("Invalid semver version in sub.json: '" + version + "' (expected e.g. 1.0.0)")
+    }
+    if !file_exists(entry) {
+        fail("Entrypoint '" + entry + "' not found.")
+    }
+    let integrity = compute_pkg_integrity(".")
+    if as_reg {
+        let entry_obj = {
+            "packages": {}
+        }
+        let ver_map = {}
+        ver_map[version] = {
+            "source": "github:OWNER/" + name + "@v" + version,
+            "integrity": integrity
+        }
+        let pkg_obj = {"versions": ver_map}
+        let pkgs_map = {}
+        pkgs_map[name] = pkg_obj
+        entry_obj["packages"] = pkgs_map
+        print(json_pretty(entry_obj))
+        return null
+    }
+    let files = sort_strings(walk("."))
+    let included = []
+    for f in files {
+        if contains(f, ".git/") || starts_with(f, ".git/") || contains(f, ".sub_pkgs/") || starts_with(f, ".sub_pkgs/") || starts_with(f, "build/") || contains(f, "/build/") {
+            continue
+        }
+        push(included, f)
+    }
+    println("Package: " + name + "@" + version)
+    println("Entry: " + entry)
+    println("Integrity: " + integrity)
+    println("Files (" + str(len(included)) + "):")
+    for f in included {
+        println("  " + f)
+    }
+}
+
 fn cmd_search(argv) {
     let pos = cli_positionals(argv)
     let query = len(pos) >= 2 ? pos[1] : ""
@@ -649,9 +902,24 @@ fn cmd_info(argv, is_global: bool) {
     let pkg_root = sb_pkg_dir(is_global)
     let dir_p = path_join([pkg_root, name])
     let file_p = path_join([pkg_root, name + ".sb"])
+    let lock = (!is_global && file_exists(LOCKFILE_NAME)) ? read_lockfile() : default_lockfile()
+    let has_lock_entry = !is_global && lockfile_has_pkg(lock, name)
+    let declared_spec = ""
+    if !is_global && manifest_exists() {
+        let pm = read_manifest()
+        if has_key(pm["dependencies"], name) {
+            declared_spec = str(pm["dependencies"][name])
+        } elif has_key(pm["devDependencies"], name) {
+            declared_spec = str(pm["devDependencies"][name]) + " (dev)"
+        }
+    }
+
     if is_dir(dir_p) {
         println("Package: " + name)
         println("Location: " + dir_p)
+        if len(declared_spec) > 0 {
+            println("Declared: " + declared_spec)
+        }
         let sj = path_join([dir_p, "sub.json"])
         if file_exists(sj) {
             let m = read_manifest_from(sj)
@@ -659,11 +927,32 @@ fn cmd_info(argv, is_global: bool) {
             if has_key(m, "description") && len(m["description"]) > 0 {
                 println("Description: " + m["description"])
             }
+            let dkeys = sort_strings(keys(m["dependencies"]))
+            if len(dkeys) > 0 {
+                println("Dependencies: " + join(dkeys, ", "))
+            }
+        } elif has_lock_entry && has_key(lock["packages"][name], "version") {
+            println("Version: " + str(lock["packages"][name]["version"]))
+        }
+        if has_lock_entry && has_key(lock["packages"][name], "integrity") {
+            println("Integrity: " + str(lock["packages"][name]["integrity"]))
         }
     } elif file_exists(file_p) {
         println("Package: " + name + " (single-file module)")
         println("Location: " + file_p)
+        if len(declared_spec) > 0 {
+            println("Declared: " + declared_spec)
+        }
+        if has_lock_entry && has_key(lock["packages"][name], "version") {
+            println("Version: " + str(lock["packages"][name]["version"]))
+        }
         println("Integrity: " + compute_pkg_integrity(file_p))
+    } elif len(declared_spec) > 0 {
+        println("Package: " + name + " (not installed)")
+        println("Declared: " + declared_spec)
+        if has_lock_entry && has_key(lock["packages"][name], "version") {
+            println("Locked version: " + str(lock["packages"][name]["version"]))
+        }
     } else {
         fail("Package '" + name + "' is not installed in " + pkg_root)
     }

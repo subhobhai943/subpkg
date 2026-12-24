@@ -72,15 +72,18 @@ subpkg add -g github:user/repo
 
 | Command | Description |
 |---|---|
-| `subpkg install [--frozen-lockfile\|--prod]` (`i`) | Install all dependencies from `sub.json` and update `sub.lock` (or fail on mismatch with `--frozen-lockfile`) |
+| `subpkg install [--frozen-lockfile\|--prod]` (`i`) | Install all dependencies reproducibly (respects pinned versions in `sub.lock` that satisfy `sub.json` constraints) |
 | `subpkg remove <name>` (`rm`) | Uninstall a package and remove it from `sub.json` / `sub.lock` |
-| `subpkg update [name]` | Re-resolve and update installed packages safely (stages before replacing) |
+| `subpkg update [name] [--dry-run]` | Re-resolve and update installed packages safely (stages before replacing; reports `old -> new`) |
 | `subpkg verify` | Verify installed packages against SHA-256 integrity hashes in `sub.lock` |
 | `subpkg outdated [--json]` | Compare locked registry package versions against wanted and latest versions |
 | `subpkg tree [--prod] [--depth n]` | Display the resolved dependency tree |
+| `subpkg why <name>` | Explain why a package is installed (direct or transitive dependency path) |
+| `subpkg doctor` | Check toolchain, registry, `sub.json`, `sub.lock`, and package integrity health |
+| `subpkg pack [--registry-entry]` | Validate manifest, list distributable files, and compute release integrity / registry snippet |
 | `subpkg search [query]` | Search packages in the configured registry |
 | `subpkg list [--json]` (`ls`) | Show declared dependencies, lockfile versions, and installed packages |
-| `subpkg info <name>` | Inspect an installed package |
+| `subpkg info <name>` | Inspect an installed or declared package (version, dependencies, lockfile integrity) |
 | `subpkg run [script\|-- args]` | Run `main` entrypoint or a named script in `sub.json` (forwards flags including `--help`) |
 | `subpkg build [--native\|--via-c\|--target <t>]` | Compile `main` using `subc` |
 | `subpkg test [pattern]` | Run `.sb` test files in `tests/` (with optional substring filter) |

@@ -181,6 +181,48 @@ assert_eq(out_parsed[0]["current"], "1.2.3", "outdated current version")
 assert_eq(out_parsed[0]["wanted"], "1.2.3", "outdated wanted version")
 assert_eq(out_parsed[0]["latest"], "2.0.0", "outdated latest version")
 
+# 5e. subpkg why explains transitive dependency chain
+let r_why = exec("cd " + shell_quote(app_dir) + " && subi " + shell_quote(subpkg_entry) + " why helper_lib 2>&1")
+assert_eq(r_why.code, 0, "subpkg why exits 0")
+assert_true(contains(r_why.out, "my_app@0.1.0 -> fancy_pkg"), "why includes root and parent")
+assert_true(contains(r_why.out, "helper_lib"), "why includes target")
+
+# 5f. subpkg doctor passes on healthy project
+let r_doc = exec("cd " + shell_quote(app_dir) + " && SUBPKG_REGISTRY=" + shell_quote(reg_file) + " subi " + shell_quote(subpkg_entry) + " doctor 2>&1")
+assert_eq(r_doc.code, 0, "subpkg doctor exits 0 on healthy project")
+
+# 5g. subpkg pack and --registry-entry
+let r_pack = exec("cd " + shell_quote(app_dir) + " && subi " + shell_quote(subpkg_entry) + " pack 2>&1")
+assert_eq(r_pack.code, 0, "subpkg pack exits 0")
+assert_true(contains(r_pack.out, "Package: my_app@0.1.0"), "pack shows package name and version")
+assert_true(contains(r_pack.out, "Integrity: sha256-"), "pack computes integrity")
+let r_pack_reg = exec("cd " + shell_quote(app_dir) + " && subi " + shell_quote(subpkg_entry) + " pack --registry-entry 2>&1")
+assert_eq(r_pack_reg.code, 0, "subpkg pack --registry-entry exits 0")
+let pack_parsed = json_parse(r_pack_reg.out)
+assert_true(has_key(pack_parsed["packages"], "my_app"), "pack --registry-entry emits valid registry JSON")
+
+# 5h. subpkg info shows lockfile metadata
+let r_info = exec("cd " + shell_quote(app_dir) + " && subi " + shell_quote(subpkg_entry) + " info fancy_pkg 2>&1")
+assert_eq(r_info.code, 0, "subpkg info exits 0")
+assert_true(contains(r_info.out, "Dependencies: helper_lib"), "info lists dependencies")
+assert_true(contains(r_info.out, "Integrity: sha256-"), "info shows lockfile integrity")
+
+# 5i. Reproducible pinning: add newer compatible version 1.5.0 to registry; install keeps 1.2.3
+let reg_obj2 = json_parse(read_file(reg_file))
+reg_obj2["packages"]["greeter"]["versions"]["1.5.0"] = {"source": "file:" + mod_file}
+write_file(reg_file, json_pretty(reg_obj2))
+let r_pin = exec("cd " + shell_quote(app_dir) + " && SUBPKG_REGISTRY=" + shell_quote(reg_file) + " subi " + shell_quote(subpkg_entry) + " install 2>&1")
+assert_eq(r_pin.code, 0, "reproducible install exits 0")
+let lock_pinned = json_parse(read_file(path_join([app_dir, "sub.lock"])))
+assert_eq(lock_pinned["packages"]["greeter"]["version"], "1.2.3", "install preserves locked 1.2.3 instead of jumping to 1.5.0")
+
+# 5j. subpkg update --dry-run previews 1.2.3 -> 1.5.0 without modifying sub.lock
+let r_dry = exec("cd " + shell_quote(app_dir) + " && SUBPKG_REGISTRY=" + shell_quote(reg_file) + " subi " + shell_quote(subpkg_entry) + " update --dry-run greeter 2>&1")
+assert_eq(r_dry.code, 0, "update --dry-run exits 0")
+assert_true(contains(r_dry.out, "1.2.3 -> 1.5.0"), "update --dry-run reports version bump")
+let lock_still_pinned = json_parse(read_file(path_join([app_dir, "sub.lock"])))
+assert_eq(lock_still_pinned["packages"]["greeter"]["version"], "1.2.3", "dry-run does not modify sub.lock")
+
 # 6. subpkg verify passes on clean install
 let r_ver_ok = exec("cd " + shell_quote(app_dir) + " && subi " + shell_quote(subpkg_entry) + " verify 2>&1")
 assert_eq(r_ver_ok.code, 0, "subpkg verify passes cleanly")

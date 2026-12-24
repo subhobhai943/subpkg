@@ -59,6 +59,12 @@ fn subpkg_main() {
             cmd_outdated(argv)
         case "tree":
             cmd_tree(argv)
+        case "why":
+            cmd_why(argv)
+        case "doctor":
+            cmd_doctor(argv)
+        case "pack":
+            cmd_pack(argv)
         case "search":
             cmd_search(argv)
         case "list", "ls":

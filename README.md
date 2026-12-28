@@ -90,6 +90,10 @@ subpkg add -g github:user/repo
 | `subpkg check` | Run `sub --check` across project sources |
 | `subpkg clean [--all]` | Remove `build/` and stale staging entries (plus `.sub_pkgs/` with `--all`) |
 
+Frozen installs use the exact locked registry versions and check each staged
+package against `sub.lock` before replacing the installed copy. This includes
+transitive dependencies.
+
 ## Registry Configuration
 
 Set `SUBPKG_REGISTRY` to a local `registry.json` path or an `https://` URL (defaults to `~/.sub_pkgs/registry.json` if present):

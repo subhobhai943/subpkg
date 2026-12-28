@@ -84,6 +84,8 @@ assert_eq(compute_pkg_integrity(d_a), compute_pkg_integrity(d_b), "directory int
 # Create a local single-file module
 let mod_file = path_join([tmp, "greeter.sb"])
 write_file(mod_file, "fn greet(who) {\n    return \"hi, \" + who\n}\n")
+let registry_helper_file = path_join([tmp, "registry_helper.sb"])
+write_file(registry_helper_file, "fn registry_helper_version() { return \"locked\" }\n")
 
 # Create a local package directory with a relative transitive dependency
 let trans_pkg = path_join([tmp, "helper_lib"])
@@ -97,7 +99,8 @@ write_file(path_join([parent_pkg, "sub.json"]), json_pretty({
     "name": "fancy_pkg",
     "version": "1.5.0",
     "dependencies": {
-        "helper_lib": "../helper_lib"
+        "helper_lib": "../helper_lib",
+        "registry_helper": "^1.0.0"
     }
 }))
 write_file(path_join([parent_pkg, "index.sb"]), "fn fancy() { return \"ok\" }\n")
@@ -111,6 +114,11 @@ let reg_obj = {
                 "1.0.0": {"source": "file:" + mod_file},
                 "1.2.3": {"source": "file:" + mod_file},
                 "2.0.0": {"source": "file:" + mod_file}
+            }
+        },
+        "registry_helper": {
+            "versions": {
+                "1.0.0+locked": {"source": "file:" + registry_helper_file}
             }
         },
         "math-ext": {
@@ -146,7 +154,7 @@ let lock_data = json_parse(read_file(path_join([app_dir, "sub.lock"])))
 assert_eq(lock_data["packages"]["greeter"]["version"], "1.2.3", "semver ^1.0.0 resolved to 1.2.3")
 
 # 4. subpkg add local dir with relative transitive dependency
-let r_add_p = exec("cd " + shell_quote(app_dir) + " && subi " + shell_quote(subpkg_entry) + " add " + shell_quote(parent_pkg) + " 2>&1")
+let r_add_p = exec("cd " + shell_quote(app_dir) + " && SUBPKG_REGISTRY=" + shell_quote(reg_file) + " subi " + shell_quote(subpkg_entry) + " add " + shell_quote(parent_pkg) + " 2>&1")
 assert_eq(r_add_p.code, 0, "subpkg add parent_pkg exits 0")
 assert_true(is_dir(path_join([app_dir, ".sub_pkgs", "sb", "fancy_pkg"])), "fancy_pkg installed")
 assert_true(is_dir(path_join([app_dir, ".sub_pkgs", "sb", "helper_lib"])), "transitive helper_lib installed")
@@ -228,8 +236,37 @@ let r_ver_ok = exec("cd " + shell_quote(app_dir) + " && subi " + shell_quote(sub
 assert_eq(r_ver_ok.code, 0, "subpkg verify passes cleanly")
 
 # 7. subpkg install --frozen-lockfile passes on clean install
+let registry_helper_alt = path_join([tmp, "registry_helper_alternate.sb"])
+write_file(registry_helper_alt, "fn registry_helper_version() { return \"alternate\" }\n")
+reg_obj2["packages"]["registry_helper"]["versions"]["1.0.0+alternate"] = {"source": "file:" + registry_helper_alt}
+write_file(reg_file, json_pretty(reg_obj2))
 let r_frz_ok = exec("cd " + shell_quote(app_dir) + " && SUBPKG_REGISTRY=" + shell_quote(reg_file) + " subi " + shell_quote(subpkg_entry) + " install --frozen-lockfile 2>&1")
 assert_eq(r_frz_ok.code, 0, "frozen-lockfile passes when matching")
+
+# Reject changed source contents before replacing the installed package.
+let frozen_cmd = "cd " + shell_quote(app_dir) + " && SUBPKG_REGISTRY=" + shell_quote(reg_file) + " subi " + shell_quote(subpkg_entry) + " install --frozen-lockfile 2>&1"
+let installed_root = path_join([app_dir, ".sub_pkgs", "sb"])
+assert_eq(read_file(path_join([installed_root, "registry_helper.sb"])), read_file(registry_helper_file), "frozen install selects the exact transitive registry version")
+let installed_greeter = path_join([installed_root, "greeter.sb"])
+let lock_path = path_join([app_dir, "sub.lock"])
+let old_lock = read_file(lock_path)
+let old_greeter = read_file(mod_file)
+write_file(mod_file, "fn greet(who) { return \"hello, \" + who }\n")
+let r_frz_file = exec(frozen_cmd)
+assert_true(r_frz_file.code != 0 && contains(r_frz_file.out, "Integrity mismatch for 'greeter'"), "frozen install rejects a changed file source")
+assert_eq(read_file(installed_greeter), old_greeter, "frozen install preserves the installed file")
+assert_false(file_exists(path_join([installed_root, ".tmp-greeter.sb"])), "frozen install removes the rejected staged file")
+write_file(mod_file, old_greeter)
+
+let helper_source = path_join([trans_pkg, "helper.sb"])
+let old_helper = read_file(helper_source)
+write_file(helper_source, "fn shout(s) { return s + \"!!!\" }\n")
+let r_frz_transitive = exec(frozen_cmd)
+assert_true(r_frz_transitive.code != 0 && contains(r_frz_transitive.out, "Integrity mismatch for 'helper_lib'"), "frozen install rejects a changed transitive directory")
+assert_eq(read_file(path_join([installed_root, "helper_lib", "helper.sb"])), old_helper, "frozen install preserves the installed transitive directory")
+assert_false(file_exists(path_join([installed_root, ".tmp-helper_lib"])), "frozen install removes the rejected staged directory")
+assert_eq(read_file(lock_path), old_lock, "frozen install leaves the lockfile unchanged")
+write_file(helper_source, old_helper)
 
 # 8. Tamper with greeter.sb and verify fails
 write_file(path_join([app_dir, ".sub_pkgs", "sb", "greeter.sb"]), "tampered!\n")

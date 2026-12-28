@@ -137,7 +137,7 @@ fn cmd_add(argv, is_global: bool) {
         let name = parsed["name"]
         let src = parsed["source"]
         let lock_arg = is_global ? null : lock
-        let info = install_single_pkg(name, src, pkg_root, visited, lock_arg)
+        let info = install_single_pkg(name, src, pkg_root, visited, lock_arg, false)
         if info != null {
             log_ok("Installed " + info["name"] + " (" + info["version"] + ") -> " + info["path"])
             if !is_global {
@@ -217,24 +217,16 @@ fn cmd_install(argv, is_global: bool) {
     let deps = m["dependencies"]
     for name in sort_strings(keys(deps)) {
         let declared_spec = str(deps[name])
-        if frozen && !lockfile_has_pkg(lock, name) {
-            fail("sub.lock is out of sync: missing dependency '" + name + "'")
-        }
         # Reproducible pinning: reuse locked version when it still satisfies declared SemVer range
         let install_spec = declared_spec
-        if _is_registry_spec(declared_spec) && lockfile_has_pkg(lock, name) && has_key(lock["packages"][name], "version") {
+        if !frozen && _is_registry_spec(declared_spec) && lockfile_has_pkg(lock, name) && has_key(lock["packages"][name], "version") {
             let lv = str(lock["packages"][name]["version"])
             if semver_valid(lv) && semver_satisfies(lv, declared_spec) {
                 install_spec = lv
             }
         }
-        let expected_int = frozen ? str(lock["packages"][name]["integrity"]) : ""
-        let lock_arg = frozen ? null : lock
-        let info = install_single_pkg(name, install_spec, pkg_root, visited, lock_arg)
+        let info = install_single_pkg(name, install_spec, pkg_root, visited, lock, frozen)
         if info != null {
-            if frozen && info["integrity"] != expected_int {
-                fail("Integrity mismatch for '" + name + "': expected " + expected_int + ", got " + info["integrity"])
-            }
             if !frozen {
                 lockfile_set_pkg(lock, info["name"], declared_spec, info["version"], info["integrity"])
             }
@@ -247,23 +239,15 @@ fn cmd_install(argv, is_global: bool) {
         let dev_deps = m["devDependencies"]
         for name in sort_strings(keys(dev_deps)) {
             let declared_spec = str(dev_deps[name])
-            if frozen && !lockfile_has_pkg(lock, name) {
-                fail("sub.lock is out of sync: missing devDependency '" + name + "'")
-            }
             let install_spec = declared_spec
-            if _is_registry_spec(declared_spec) && lockfile_has_pkg(lock, name) && has_key(lock["packages"][name], "version") {
+            if !frozen && _is_registry_spec(declared_spec) && lockfile_has_pkg(lock, name) && has_key(lock["packages"][name], "version") {
                 let lv = str(lock["packages"][name]["version"])
                 if semver_valid(lv) && semver_satisfies(lv, declared_spec) {
                     install_spec = lv
                 }
             }
-            let expected_int = frozen ? str(lock["packages"][name]["integrity"]) : ""
-            let lock_arg = frozen ? null : lock
-            let info = install_single_pkg(name, install_spec, pkg_root, visited, lock_arg)
+            let info = install_single_pkg(name, install_spec, pkg_root, visited, lock, frozen)
             if info != null {
-                if frozen && info["integrity"] != expected_int {
-                    fail("Integrity mismatch for '" + name + "': expected " + expected_int + ", got " + info["integrity"])
-                }
                 if !frozen {
                     lockfile_set_pkg(lock, info["name"], declared_spec, info["version"], info["integrity"])
                 }
@@ -323,7 +307,7 @@ fn cmd_update(argv, is_global: bool) {
         if dry_run {
             let next_ver = src
             if _is_registry_spec(src) {
-                let reg_res = resolve_from_registry(name, src)
+                let reg_res = resolve_from_registry(name, src, false)
                 if reg_res != null {
                     next_ver = str(reg_res["version"])
                 }
@@ -337,7 +321,7 @@ fn cmd_update(argv, is_global: bool) {
             continue
         }
         # install_single_pkg stages before swapping so a failed update preserves the existing package
-        let info = install_single_pkg(name, src, pkg_root, visited, lock)
+        let info = install_single_pkg(name, src, pkg_root, visited, lock, false)
         if info != null {
             lockfile_set_pkg(lock, info["name"], src, info["version"], info["integrity"])
             if len(prev_ver) > 0 && prev_ver != info["version"] {
@@ -544,7 +528,7 @@ fn _check_outdated_map(deps_map, scope: string, locked_pkgs, reg, out_list) {
         if len(latest) == 0 {
             continue
         }
-        let wanted_res = resolve_from_registry(name, spec)
+        let wanted_res = resolve_from_registry(name, spec, false)
         let wanted = wanted_res != null ? str(wanted_res["version"]) : latest
         let current = "missing"
         if has_key(locked_pkgs, name) && has_key(locked_pkgs[name], "version") {

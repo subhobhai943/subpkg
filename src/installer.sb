@@ -128,8 +128,8 @@ fn load_registry() {
     return empty
 }
 
-# Resolve a registry package + constraint to {"version": ..., "source": ...}
-fn resolve_from_registry(name: string, constraint: string) {
+# Resolve a registry package by a SemVer constraint or exact version key.
+fn resolve_from_registry(name: string, constraint: string, exact: bool) {
     let reg = load_registry()
     if !has_key(reg, "packages") {
         return null
@@ -144,9 +144,13 @@ fn resolve_from_registry(name: string, constraint: string) {
     }
     let versions = entry["versions"]
     let best_ver = ""
-    for v in keys(versions) {
-        if semver_valid(v) && semver_satisfies(v, constraint) {
-            if len(best_ver) == 0 || semver_compare(v, best_ver) > 0 {
+    if exact {
+        if has_key(versions, constraint) {
+            best_ver = constraint
+        }
+    } else {
+        for v in keys(versions) {
+            if semver_valid(v) && semver_satisfies(v, constraint) && (len(best_ver) == 0 || semver_compare(v, best_ver) > 0) {
                 best_ver = v
             }
         }
@@ -227,8 +231,20 @@ fn search_registry(query: string) {
     return results
 }
 
-# Swap a staged directory/file into destination path safely
-fn _swap_staged_dir(stage_dir: string, dest_dir: string) {
+# Check the candidate before touching the installed package.
+fn _verify_staged_pkg(stage_path: string, name: string, expected: string) {
+    if len(expected) == 0 {
+        return
+    }
+    let actual = compute_pkg_integrity(stage_path)
+    if actual != expected {
+        remove_tree(stage_path)
+        fail("Integrity mismatch for '" + name + "': expected " + expected + ", got " + actual)
+    }
+}
+
+fn _swap_staged_dir(stage_dir: string, dest_dir: string, name: string, expected: string) {
+    _verify_staged_pkg(stage_dir, name, expected)
     if file_exists(dest_dir) {
         remove_tree(dest_dir)
     }
@@ -239,7 +255,8 @@ fn _swap_staged_dir(stage_dir: string, dest_dir: string) {
     remove_tree(stage_dir)
 }
 
-fn _swap_staged_file(stage_file: string, dest_file: string) {
+fn _swap_staged_file(stage_file: string, dest_file: string, name: string, expected: string) {
+    _verify_staged_pkg(stage_file, name, expected)
     write_bytes(dest_file, read_bytes(stage_file))
     if file_exists(stage_file) {
         remove(stage_file)
@@ -247,15 +264,31 @@ fn _swap_staged_file(stage_file: string, dest_file: string) {
 }
 
 # Install a single package by name and source into pkg_root (e.g. .sub_pkgs/sb).
-# If lock_out is an object, transitive dependencies are also recorded in lock_out.
+# A frozen install verifies every package against the lock, including transitive dependencies.
 # Returns {"name": ..., "version": ..., "source": ..., "integrity": ..., "path": ...}
-fn install_single_pkg(name: string, source: string, pkg_root: string, visited, lock_out) {
+fn install_single_pkg(name: string, source: string, pkg_root: string, visited, lock, frozen: bool) {
     if !is_valid_pkg_name(name) {
         fail("Invalid package name: '" + name + "'")
     }
     if has_key(visited, name) {
         log_debug("Skipping already visited package '" + name + "'")
         return null
+    }
+
+    let expected_integrity = ""
+    let locked_version = ""
+    if frozen {
+        if !lockfile_has_pkg(lock, name) {
+            fail("sub.lock is out of sync: missing dependency '" + name + "'")
+        }
+        let locked = lock["packages"][name]
+        if !has_key(locked, "integrity") || type(locked["integrity"]) != "string" || len(locked["integrity"]) == 0 {
+            fail("sub.lock is out of sync: missing integrity for '" + name + "'")
+        }
+        expected_integrity = locked["integrity"]
+        if has_key(locked, "version") {
+            locked_version = str(locked["version"])
+        }
     }
 
     if !mkdir_p(pkg_root) {
@@ -271,9 +304,16 @@ fn install_single_pkg(name: string, source: string, pkg_root: string, visited, l
     let is_http = starts_with(effective_source, "https://") || starts_with(effective_source, "http://")
     let is_git = starts_with(effective_source, "git+") || (is_http && ends_with(effective_source, ".git"))
     if !is_local && !is_http && !is_git {
-        let reg_res = resolve_from_registry(name, effective_source)
+        let constraint = effective_source
+        if frozen {
+            if !semver_valid(locked_version) || !semver_satisfies(locked_version, constraint) {
+                fail("sub.lock is out of sync: locked version for '" + name + "' does not satisfy " + constraint)
+            }
+            constraint = locked_version
+        }
+        let reg_res = resolve_from_registry(name, constraint, frozen)
         if reg_res == null {
-            fail("Package '" + name + "' (" + effective_source + ") not found. Provide a local path, git+https:// URL, https://...sb URL, or configure $SUBPKG_REGISTRY.")
+            fail("Package '" + name + "' (" + constraint + ") not found. Provide a local path, git+https:// URL, https://...sb URL, or configure $SUBPKG_REGISTRY.")
         }
         resolved_version = reg_res["version"]
         effective_source = normalize_source_spec(reg_res["source"])
@@ -296,35 +336,35 @@ fn install_single_pkg(name: string, source: string, pkg_root: string, visited, l
             if !copy_dir_tree(local_path, stage_dir) {
                 fail("Failed to copy local package directory: " + local_path)
             }
-            _swap_staged_dir(stage_dir, dest_dir)
+            _swap_staged_dir(stage_dir, dest_dir, name, expected_integrity)
             let sub_json = path_join([dest_dir, "sub.json"])
             if file_exists(sub_json) {
                 let m = read_manifest_from(sub_json)
                 if m != null && has_key(m, "version") {
                     resolved_version = m["version"]
                 }
-                # Install and lock transitive dependencies (recorded recursively via lock_out)
+                # Install transitive dependencies using the same lockfile mode.
                 let deps = m["dependencies"]
                 for dep_name in sort_strings(keys(deps)) {
                     let dep_src = resolve_relative_source(deps[dep_name], local_path)
-                    install_single_pkg(dep_name, dep_src, pkg_root, visited, lock_out)
+                    install_single_pkg(dep_name, dep_src, pkg_root, visited, lock, frozen)
                 }
             }
             let integrity = compute_pkg_integrity(dest_dir)
             let info = {"name": name, "version": resolved_version, "source": resolved_source, "integrity": integrity, "path": dest_dir}
-            if lock_out != null && type(lock_out) == "object" {
-                lockfile_set_pkg(lock_out, name, resolved_source, resolved_version, integrity)
+            if !frozen && lock != null {
+                lockfile_set_pkg(lock, name, resolved_source, resolved_version, integrity)
             }
             return info
         } else {
             let dest_file = path_join([pkg_root, name + ".sb"])
             let stage_file = path_join([pkg_root, ".tmp-" + name + ".sb"])
             write_bytes(stage_file, read_bytes(local_path))
-            _swap_staged_file(stage_file, dest_file)
+            _swap_staged_file(stage_file, dest_file, name, expected_integrity)
             let integrity = compute_pkg_integrity(dest_file)
             let info = {"name": name, "version": resolved_version, "source": resolved_source, "integrity": integrity, "path": dest_file}
-            if lock_out != null && type(lock_out) == "object" {
-                lockfile_set_pkg(lock_out, name, resolved_source, resolved_version, integrity)
+            if !frozen && lock != null {
+                lockfile_set_pkg(lock, name, resolved_source, resolved_version, integrity)
             }
             return info
         }
@@ -345,11 +385,11 @@ fn install_single_pkg(name: string, source: string, pkg_root: string, visited, l
             }
             fail("Failed to download package from " + effective_source)
         }
-        _swap_staged_file(stage_file, dest_file)
+        _swap_staged_file(stage_file, dest_file, name, expected_integrity)
         let integrity = compute_pkg_integrity(dest_file)
         let info = {"name": name, "version": resolved_version, "source": resolved_source, "integrity": integrity, "path": dest_file}
-        if lock_out != null && type(lock_out) == "object" {
-            lockfile_set_pkg(lock_out, name, resolved_source, resolved_version, integrity)
+        if !frozen && lock != null {
+            lockfile_set_pkg(lock, name, resolved_source, resolved_version, integrity)
         }
         return info
     }
@@ -389,7 +429,7 @@ fn install_single_pkg(name: string, source: string, pkg_root: string, visited, l
             }
             fail("git clone failed for " + git_url + ":\n" + res.out)
         }
-        _swap_staged_dir(stage_dir, dest_dir)
+        _swap_staged_dir(stage_dir, dest_dir, name, expected_integrity)
         let sub_json = path_join([dest_dir, "sub.json"])
         if file_exists(sub_json) {
             let m = read_manifest_from(sub_json)
@@ -399,13 +439,13 @@ fn install_single_pkg(name: string, source: string, pkg_root: string, visited, l
             let deps = m["dependencies"]
             for dep_name in sort_strings(keys(deps)) {
                 let dep_src = resolve_relative_source(deps[dep_name], dest_dir)
-                install_single_pkg(dep_name, dep_src, pkg_root, visited, lock_out)
+                install_single_pkg(dep_name, dep_src, pkg_root, visited, lock, frozen)
             }
         }
         let integrity = compute_pkg_integrity(dest_dir)
         let info = {"name": name, "version": resolved_version, "source": resolved_source, "integrity": integrity, "path": dest_dir}
-        if lock_out != null && type(lock_out) == "object" {
-            lockfile_set_pkg(lock_out, name, resolved_source, resolved_version, integrity)
+        if !frozen && lock != null {
+            lockfile_set_pkg(lock, name, resolved_source, resolved_version, integrity)
         }
         return info
     }

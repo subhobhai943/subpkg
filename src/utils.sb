@@ -352,12 +352,5 @@ fn current_dir_name(): string {
             return b
         }
     }
-    let res = exec("pwd")
-    if res.code == 0 {
-        let b = basename(trim(res.out))
-        if len(b) > 0 {
-            return b
-        }
-    }
     return "my-sub-app"
 }

@@ -412,22 +412,25 @@ fn install_single_pkg(name: string, source: string, pkg_root: string, visited, l
         if file_exists(stage_dir) {
             remove_tree(stage_dir)
         }
-        let cmd = "git clone --depth 1 "
+        let cmd = ["git", "clone", "--depth", "1"]
         if len(git_ref) > 0 {
             if !is_valid_git_ref(git_ref) {
                 fail("Invalid git ref: " + git_ref)
             }
-            cmd = cmd + "--branch " + shell_quote(git_ref) + " "
+            push(cmd, "--branch")
+            push(cmd, git_ref)
             resolved_version = git_ref
         }
-        cmd = cmd + shell_quote(git_url) + " " + shell_quote(stage_dir) + " 2>&1"
+        push(cmd, "--")
+        push(cmd, git_url)
+        push(cmd, stage_dir)
         log_info("Cloning " + name + " from " + git_url + "...")
-        let res = exec(cmd)
+        let res = exec_argv(cmd)
         if res.code != 0 {
             if file_exists(stage_dir) {
                 remove_tree(stage_dir)
             }
-            fail("git clone failed for " + git_url + ":\n" + res.out)
+            fail("git clone failed for " + git_url + ":\n" + res.out + res.err)
         }
         _swap_staged_dir(stage_dir, dest_dir, name, expected_integrity)
         let sub_json = path_join([dest_dir, "sub.json"])

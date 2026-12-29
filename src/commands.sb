@@ -646,7 +646,7 @@ fn cmd_doctor(argv) {
 
     let tools = ["sub", "subc", "subi", "git"]
     for t in tools {
-        let res = exec("command -v " + shell_quote(t) + " 2>/dev/null")
+        let res = exec_argv(["sh", "-c", "command -v \"$1\"", "doctor", t])
         if res.code == 0 && len(trim(res.out)) > 0 {
             log_ok(t + " found: " + trim(res.out))
         } elif t == "git" {
@@ -964,24 +964,28 @@ fn cmd_run(argv) {
     if len(raw_after) >= 1 && has_key(m["scripts"], raw_after[0]) {
         let script_name = raw_after[0]
         let script_cmd = m["scripts"][script_name]
-        let rest = []
+        # Only the explicitly selected manifest script is shell code.
+        # Pass user arguments as separate positional parameters.
+        let script = str(script_cmd)
         let j = 1
-        while j < len(raw_after) {
-            if j == 1 && raw_after[j] == "--" {
-                j = j + 1
-                continue
-            }
-            push(rest, shell_quote(raw_after[j]))
+        if j < len(raw_after) && raw_after[j] == "--" {
             j = j + 1
         }
-        let full_cmd = str(script_cmd)
-        if len(rest) > 0 {
-            full_cmd = full_cmd + " " + join(rest, " ")
+        if j < len(raw_after) {
+            script = script + " \"$@\""
         }
-        log_info("Running script '" + script_name + "': " + full_cmd)
-        let res = exec(full_cmd)
+        let run_args = ["sh", "-c", script, script_name]
+        while j < len(raw_after) {
+            push(run_args, raw_after[j])
+            j = j + 1
+        }
+        log_info("Running script '" + script_name + "': " + str(script_cmd))
+        let res = exec_argv(run_args)
         if len(res.out) > 0 {
             print(res.out)
+        }
+        if len(res.err) > 0 {
+            eprint(res.err)
         }
         exit(res.code)
     }
@@ -990,23 +994,21 @@ fn cmd_run(argv) {
     if !file_exists(entry) {
         fail("Entrypoint '" + entry + "' not found.")
     }
-    let extra = []
+    let cmd = ["subi", entry]
     let k = 0
+    if len(raw_after) > 0 && raw_after[0] == "--" {
+        k = 1
+    }
     while k < len(raw_after) {
-        if k == 0 && raw_after[k] == "--" {
-            k = k + 1
-            continue
-        }
-        push(extra, shell_quote(raw_after[k]))
+        push(cmd, raw_after[k])
         k = k + 1
     }
-    let cmd = "subi " + shell_quote(entry)
-    if len(extra) > 0 {
-        cmd = cmd + " " + join(extra, " ")
-    }
-    let res = exec(cmd)
+    let res = exec_argv(cmd)
     if len(res.out) > 0 {
         print(res.out)
+    }
+    if len(res.err) > 0 {
+        eprint(res.err)
     }
     exit(res.code)
 }
@@ -1019,23 +1021,24 @@ fn cmd_build(argv) {
     }
     mkdir_p("build")
     let out_name = cli_get_option(argv, "-o", path_join(["build", m["name"]]))
-    let cmd = "subc " + shell_quote(entry) + " -o " + shell_quote(out_name)
+    let cmd = ["subc", entry, "-o", out_name]
     if cli_has_flag(argv, "--via-c", "") {
-        cmd = cmd + " --via-c"
+        push(cmd, "--via-c")
     } elif cli_has_flag(argv, "--native", "") {
-        cmd = cmd + " --native"
+        push(cmd, "--native")
     }
     let target = cli_get_option(argv, "--target", "")
     if len(target) > 0 {
         if !is_valid_pkg_name(target) {
             fail("Invalid target: " + target)
         }
-        cmd = cmd + " --target " + shell_quote(target)
+        push(cmd, "--target")
+        push(cmd, target)
     }
     log_info("Building " + entry + " -> " + out_name + "...")
-    let res = exec(cmd + " 2>&1")
-    if len(res.out) > 0 {
-        print(res.out)
+    let res = exec_argv(cmd)
+    if len(res.out) + len(res.err) > 0 {
+        print(res.out + res.err)
     }
     if res.code != 0 {
         fail("Build failed with exit code " + str(res.code))
@@ -1070,9 +1073,9 @@ fn cmd_test(argv) {
     let failed = 0
     for tf in test_files {
         log_info("Running " + tf + "...")
-        let res = exec("subi " + shell_quote(tf) + " 2>&1")
-        if len(res.out) > 0 {
-            print(res.out)
+        let res = exec_argv(["subi", tf])
+        if len(res.out) + len(res.err) > 0 {
+            print(res.out + res.err)
         }
         if res.code == 0 {
             passed = passed + 1
@@ -1111,9 +1114,9 @@ fn cmd_check(argv) {
     }
     let failures = 0
     for f in files {
-        let res = exec("sub --check " + shell_quote(f) + " 2>&1")
+        let res = exec_argv(["sub", "--check", f])
         if res.code != 0 {
-            log_err("Check failed for " + f + ":\n" + res.out)
+            log_err("Check failed for " + f + ":\n" + res.out + res.err)
             failures = failures + 1
         } else {
             log_ok("Checked " + f)

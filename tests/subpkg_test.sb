@@ -4,6 +4,11 @@ import "../src/manifest"
 import "../src/lockfile"
 import "../src/installer"
 
+# Integration fixtures use shell setup for working directories and environment.
+fn run_fixture(script) {
+    return exec_argv(["sh", "-c", script])
+}
+
 test("utils: package name validation")
 assert_true(is_valid_pkg_name("json-parser"), "valid hyphenated name")
 assert_true(is_valid_pkg_name("my_lib.v1"), "valid underscore and dot")
@@ -133,19 +138,19 @@ write_file(reg_file, json_pretty(reg_obj))
 let subpkg_entry = path_join([cwd(), "subpkg.sb"])
 
 # 1. subpkg new
-let r_new = exec("cd " + shell_quote(tmp) + " && subi " + shell_quote(subpkg_entry) + " new my_app 2>&1")
+let r_new = run_fixture("cd " + shell_quote(tmp) + " && subi " + shell_quote(subpkg_entry) + " new my_app 2>&1")
 assert_eq(r_new.code, 0, "subpkg new exits 0")
 assert_true(file_exists(path_join([tmp, "my_app", "sub.json"])), "sub.json created")
 
 let app_dir = path_join([tmp, "my_app"])
 
 # 2. subpkg search
-let r_search = exec("cd " + shell_quote(app_dir) + " && SUBPKG_REGISTRY=" + shell_quote(reg_file) + " subi " + shell_quote(subpkg_entry) + " search greet 2>&1")
+let r_search = run_fixture("cd " + shell_quote(app_dir) + " && SUBPKG_REGISTRY=" + shell_quote(reg_file) + " subi " + shell_quote(subpkg_entry) + " search greet 2>&1")
 assert_eq(r_search.code, 0, "subpkg search exits 0")
 assert_true(contains(r_search.out, "greeter@2.0.0"), "subpkg search finds latest greeter")
 
 # 3. subpkg add from registry with ^1.0.0
-let r_add = exec("cd " + shell_quote(app_dir) + " && SUBPKG_REGISTRY=" + shell_quote(reg_file) + " subi " + shell_quote(subpkg_entry) + " add greeter@^1.0.0 2>&1")
+let r_add = run_fixture("cd " + shell_quote(app_dir) + " && SUBPKG_REGISTRY=" + shell_quote(reg_file) + " subi " + shell_quote(subpkg_entry) + " add greeter@^1.0.0 2>&1")
 assert_eq(r_add.code, 0, "subpkg add registry exits 0")
 assert_true(file_exists(path_join([app_dir, ".sub_pkgs", "sb", "greeter.sb"])), "greeter.sb installed in .sub_pkgs/sb")
 assert_true(file_exists(path_join([app_dir, "sub.lock"])), "sub.lock created")
@@ -154,7 +159,7 @@ let lock_data = json_parse(read_file(path_join([app_dir, "sub.lock"])))
 assert_eq(lock_data["packages"]["greeter"]["version"], "1.2.3", "semver ^1.0.0 resolved to 1.2.3")
 
 # 4. subpkg add local dir with relative transitive dependency
-let r_add_p = exec("cd " + shell_quote(app_dir) + " && SUBPKG_REGISTRY=" + shell_quote(reg_file) + " subi " + shell_quote(subpkg_entry) + " add " + shell_quote(parent_pkg) + " 2>&1")
+let r_add_p = run_fixture("cd " + shell_quote(app_dir) + " && SUBPKG_REGISTRY=" + shell_quote(reg_file) + " subi " + shell_quote(subpkg_entry) + " add " + shell_quote(parent_pkg) + " 2>&1")
 assert_eq(r_add_p.code, 0, "subpkg add parent_pkg exits 0")
 assert_true(is_dir(path_join([app_dir, ".sub_pkgs", "sb", "fancy_pkg"])), "fancy_pkg installed")
 assert_true(is_dir(path_join([app_dir, ".sub_pkgs", "sb", "helper_lib"])), "transitive helper_lib installed")
@@ -162,26 +167,26 @@ let lock_after = json_parse(read_file(path_join([app_dir, "sub.lock"])))
 assert_true(has_key(lock_after["packages"], "helper_lib"), "transitive dep recorded in sub.lock")
 
 # 5. subpkg list --json
-let r_list_j = exec("cd " + shell_quote(app_dir) + " && subi " + shell_quote(subpkg_entry) + " list --json 2>&1")
+let r_list_j = run_fixture("cd " + shell_quote(app_dir) + " && subi " + shell_quote(subpkg_entry) + " list --json 2>&1")
 assert_eq(r_list_j.code, 0, "subpkg list --json exits 0")
 let list_parsed = json_parse(r_list_j.out)
 assert_eq(list_parsed["name"], "my_app", "list --json has project name")
 assert_true(has_key(list_parsed["locked"], "greeter"), "list --json includes locked greeter")
 
 # 5b. subpkg tree (shows root, parent_pkg, and transitive helper_lib)
-let r_tree = exec("cd " + shell_quote(app_dir) + " && subi " + shell_quote(subpkg_entry) + " tree 2>&1")
+let r_tree = run_fixture("cd " + shell_quote(app_dir) + " && subi " + shell_quote(subpkg_entry) + " tree 2>&1")
 assert_eq(r_tree.code, 0, "subpkg tree exits 0")
 assert_true(contains(r_tree.out, "my_app@0.1.0"), "tree shows root project")
 assert_true(contains(r_tree.out, "fancy_pkg@1.5.0"), "tree shows direct dep")
 assert_true(contains(r_tree.out, "helper_lib@0.2.0"), "tree shows transitive dep")
 
 # 5c. subpkg tree --depth 1 hides transitive dep
-let r_tree1 = exec("cd " + shell_quote(app_dir) + " && subi " + shell_quote(subpkg_entry) + " tree --depth 1 2>&1")
+let r_tree1 = run_fixture("cd " + shell_quote(app_dir) + " && subi " + shell_quote(subpkg_entry) + " tree --depth 1 2>&1")
 assert_eq(r_tree1.code, 0, "subpkg tree --depth 1 exits 0")
 assert_false(contains(r_tree1.out, "helper_lib@0.2.0"), "tree --depth 1 hides transitive dep")
 
 # 5d. subpkg outdated --json detects greeter 1.2.3 -> 2.0.0
-let r_out = exec("cd " + shell_quote(app_dir) + " && SUBPKG_REGISTRY=" + shell_quote(reg_file) + " subi " + shell_quote(subpkg_entry) + " outdated --json 2>&1")
+let r_out = run_fixture("cd " + shell_quote(app_dir) + " && SUBPKG_REGISTRY=" + shell_quote(reg_file) + " subi " + shell_quote(subpkg_entry) + " outdated --json 2>&1")
 assert_eq(r_out.code, 0, "subpkg outdated --json exits 0")
 let out_parsed = json_parse(r_out.out)
 assert_eq(len(out_parsed), 1, "outdated finds greeter")
@@ -190,27 +195,27 @@ assert_eq(out_parsed[0]["wanted"], "1.2.3", "outdated wanted version")
 assert_eq(out_parsed[0]["latest"], "2.0.0", "outdated latest version")
 
 # 5e. subpkg why explains transitive dependency chain
-let r_why = exec("cd " + shell_quote(app_dir) + " && subi " + shell_quote(subpkg_entry) + " why helper_lib 2>&1")
+let r_why = run_fixture("cd " + shell_quote(app_dir) + " && subi " + shell_quote(subpkg_entry) + " why helper_lib 2>&1")
 assert_eq(r_why.code, 0, "subpkg why exits 0")
 assert_true(contains(r_why.out, "my_app@0.1.0 -> fancy_pkg"), "why includes root and parent")
 assert_true(contains(r_why.out, "helper_lib"), "why includes target")
 
 # 5f. subpkg doctor passes on healthy project
-let r_doc = exec("cd " + shell_quote(app_dir) + " && SUBPKG_REGISTRY=" + shell_quote(reg_file) + " subi " + shell_quote(subpkg_entry) + " doctor 2>&1")
+let r_doc = run_fixture("cd " + shell_quote(app_dir) + " && SUBPKG_REGISTRY=" + shell_quote(reg_file) + " subi " + shell_quote(subpkg_entry) + " doctor 2>&1")
 assert_eq(r_doc.code, 0, "subpkg doctor exits 0 on healthy project")
 
 # 5g. subpkg pack and --registry-entry
-let r_pack = exec("cd " + shell_quote(app_dir) + " && subi " + shell_quote(subpkg_entry) + " pack 2>&1")
+let r_pack = run_fixture("cd " + shell_quote(app_dir) + " && subi " + shell_quote(subpkg_entry) + " pack 2>&1")
 assert_eq(r_pack.code, 0, "subpkg pack exits 0")
 assert_true(contains(r_pack.out, "Package: my_app@0.1.0"), "pack shows package name and version")
 assert_true(contains(r_pack.out, "Integrity: sha256-"), "pack computes integrity")
-let r_pack_reg = exec("cd " + shell_quote(app_dir) + " && subi " + shell_quote(subpkg_entry) + " pack --registry-entry 2>&1")
+let r_pack_reg = run_fixture("cd " + shell_quote(app_dir) + " && subi " + shell_quote(subpkg_entry) + " pack --registry-entry 2>&1")
 assert_eq(r_pack_reg.code, 0, "subpkg pack --registry-entry exits 0")
 let pack_parsed = json_parse(r_pack_reg.out)
 assert_true(has_key(pack_parsed["packages"], "my_app"), "pack --registry-entry emits valid registry JSON")
 
 # 5h. subpkg info shows lockfile metadata
-let r_info = exec("cd " + shell_quote(app_dir) + " && subi " + shell_quote(subpkg_entry) + " info fancy_pkg 2>&1")
+let r_info = run_fixture("cd " + shell_quote(app_dir) + " && subi " + shell_quote(subpkg_entry) + " info fancy_pkg 2>&1")
 assert_eq(r_info.code, 0, "subpkg info exits 0")
 assert_true(contains(r_info.out, "Dependencies: helper_lib"), "info lists dependencies")
 assert_true(contains(r_info.out, "Integrity: sha256-"), "info shows lockfile integrity")
@@ -219,20 +224,20 @@ assert_true(contains(r_info.out, "Integrity: sha256-"), "info shows lockfile int
 let reg_obj2 = json_parse(read_file(reg_file))
 reg_obj2["packages"]["greeter"]["versions"]["1.5.0"] = {"source": "file:" + mod_file}
 write_file(reg_file, json_pretty(reg_obj2))
-let r_pin = exec("cd " + shell_quote(app_dir) + " && SUBPKG_REGISTRY=" + shell_quote(reg_file) + " subi " + shell_quote(subpkg_entry) + " install 2>&1")
+let r_pin = run_fixture("cd " + shell_quote(app_dir) + " && SUBPKG_REGISTRY=" + shell_quote(reg_file) + " subi " + shell_quote(subpkg_entry) + " install 2>&1")
 assert_eq(r_pin.code, 0, "reproducible install exits 0")
 let lock_pinned = json_parse(read_file(path_join([app_dir, "sub.lock"])))
 assert_eq(lock_pinned["packages"]["greeter"]["version"], "1.2.3", "install preserves locked 1.2.3 instead of jumping to 1.5.0")
 
 # 5j. subpkg update --dry-run previews 1.2.3 -> 1.5.0 without modifying sub.lock
-let r_dry = exec("cd " + shell_quote(app_dir) + " && SUBPKG_REGISTRY=" + shell_quote(reg_file) + " subi " + shell_quote(subpkg_entry) + " update --dry-run greeter 2>&1")
+let r_dry = run_fixture("cd " + shell_quote(app_dir) + " && SUBPKG_REGISTRY=" + shell_quote(reg_file) + " subi " + shell_quote(subpkg_entry) + " update --dry-run greeter 2>&1")
 assert_eq(r_dry.code, 0, "update --dry-run exits 0")
 assert_true(contains(r_dry.out, "1.2.3 -> 1.5.0"), "update --dry-run reports version bump")
 let lock_still_pinned = json_parse(read_file(path_join([app_dir, "sub.lock"])))
 assert_eq(lock_still_pinned["packages"]["greeter"]["version"], "1.2.3", "dry-run does not modify sub.lock")
 
 # 6. subpkg verify passes on clean install
-let r_ver_ok = exec("cd " + shell_quote(app_dir) + " && subi " + shell_quote(subpkg_entry) + " verify 2>&1")
+let r_ver_ok = run_fixture("cd " + shell_quote(app_dir) + " && subi " + shell_quote(subpkg_entry) + " verify 2>&1")
 assert_eq(r_ver_ok.code, 0, "subpkg verify passes cleanly")
 
 # 7. subpkg install --frozen-lockfile passes on clean install
@@ -240,7 +245,7 @@ let registry_helper_alt = path_join([tmp, "registry_helper_alternate.sb"])
 write_file(registry_helper_alt, "fn registry_helper_version() { return \"alternate\" }\n")
 reg_obj2["packages"]["registry_helper"]["versions"]["1.0.0+alternate"] = {"source": "file:" + registry_helper_alt}
 write_file(reg_file, json_pretty(reg_obj2))
-let r_frz_ok = exec("cd " + shell_quote(app_dir) + " && SUBPKG_REGISTRY=" + shell_quote(reg_file) + " subi " + shell_quote(subpkg_entry) + " install --frozen-lockfile 2>&1")
+let r_frz_ok = run_fixture("cd " + shell_quote(app_dir) + " && SUBPKG_REGISTRY=" + shell_quote(reg_file) + " subi " + shell_quote(subpkg_entry) + " install --frozen-lockfile 2>&1")
 assert_eq(r_frz_ok.code, 0, "frozen-lockfile passes when matching")
 
 # Reject changed source contents before replacing the installed package.
@@ -252,7 +257,7 @@ let lock_path = path_join([app_dir, "sub.lock"])
 let old_lock = read_file(lock_path)
 let old_greeter = read_file(mod_file)
 write_file(mod_file, "fn greet(who) { return \"hello, \" + who }\n")
-let r_frz_file = exec(frozen_cmd)
+let r_frz_file = run_fixture(frozen_cmd)
 assert_true(r_frz_file.code != 0 && contains(r_frz_file.out, "Integrity mismatch for 'greeter'"), "frozen install rejects a changed file source")
 assert_eq(read_file(installed_greeter), old_greeter, "frozen install preserves the installed file")
 assert_false(file_exists(path_join([installed_root, ".tmp-greeter.sb"])), "frozen install removes the rejected staged file")
@@ -261,7 +266,7 @@ write_file(mod_file, old_greeter)
 let helper_source = path_join([trans_pkg, "helper.sb"])
 let old_helper = read_file(helper_source)
 write_file(helper_source, "fn shout(s) { return s + \"!!!\" }\n")
-let r_frz_transitive = exec(frozen_cmd)
+let r_frz_transitive = run_fixture(frozen_cmd)
 assert_true(r_frz_transitive.code != 0 && contains(r_frz_transitive.out, "Integrity mismatch for 'helper_lib'"), "frozen install rejects a changed transitive directory")
 assert_eq(read_file(path_join([installed_root, "helper_lib", "helper.sb"])), old_helper, "frozen install preserves the installed transitive directory")
 assert_false(file_exists(path_join([installed_root, ".tmp-helper_lib"])), "frozen install removes the rejected staged directory")
@@ -270,33 +275,33 @@ write_file(helper_source, old_helper)
 
 # 8. Tamper with greeter.sb and verify fails
 write_file(path_join([app_dir, ".sub_pkgs", "sb", "greeter.sb"]), "tampered!\n")
-let r_ver_bad = exec("cd " + shell_quote(app_dir) + " && subi " + shell_quote(subpkg_entry) + " verify 2>&1")
+let r_ver_bad = run_fixture("cd " + shell_quote(app_dir) + " && subi " + shell_quote(subpkg_entry) + " verify 2>&1")
 assert_true(r_ver_bad.code != 0, "subpkg verify detects tampered file")
 # Restore via install
-let r_reinst = exec("cd " + shell_quote(app_dir) + " && SUBPKG_REGISTRY=" + shell_quote(reg_file) + " subi " + shell_quote(subpkg_entry) + " install 2>&1")
+let r_reinst = run_fixture("cd " + shell_quote(app_dir) + " && SUBPKG_REGISTRY=" + shell_quote(reg_file) + " subi " + shell_quote(subpkg_entry) + " install 2>&1")
 assert_eq(r_reinst.code, 0, "subpkg install restores greeter.sb")
 
 # 9. Failed update preserves previously installed package
 let app_m = json_parse(read_file(path_join([app_dir, "sub.json"])))
 app_m["dependencies"]["fancy_pkg"] = "file:" + path_join([tmp, "does_not_exist"])
 write_file(path_join([app_dir, "sub.json"]), json_pretty(app_m))
-let r_upd_fail = exec("cd " + shell_quote(app_dir) + " && subi " + shell_quote(subpkg_entry) + " update fancy_pkg 2>&1")
+let r_upd_fail = run_fixture("cd " + shell_quote(app_dir) + " && subi " + shell_quote(subpkg_entry) + " update fancy_pkg 2>&1")
 assert_true(r_upd_fail.code != 0, "update fails on missing path")
 assert_true(is_dir(path_join([app_dir, ".sub_pkgs", "sb", "fancy_pkg"])), "failed update preserves existing package")
 
 # 10. Verify subi can import the installed package and run forwards flags including --help
 write_file(path_join([app_dir, "src", "main.sb"]), "import \"greeter\"\nprintln(greet(\"subpkg\"))\nprintln(join(args(), \",\"))\n")
-let r_run = exec("cd " + shell_quote(app_dir) + " && subi " + shell_quote(subpkg_entry) + " run -- --help --flag 2>&1")
+let r_run = run_fixture("cd " + shell_quote(app_dir) + " && subi " + shell_quote(subpkg_entry) + " run -- --help --flag 2>&1")
 assert_eq(r_run.code, 0, "subpkg run exits 0")
 assert_true(contains(r_run.out, "hi, subpkg"), "subpkg run imported greeter from .sub_pkgs/sb")
 assert_true(contains(r_run.out, "--help,--flag"), "subpkg run forwarded --help and --flag")
 
 # 11. subpkg test (with filter)
-let r_test = exec("cd " + shell_quote(app_dir) + " && subi " + shell_quote(subpkg_entry) + " test main 2>&1")
+let r_test = run_fixture("cd " + shell_quote(app_dir) + " && subi " + shell_quote(subpkg_entry) + " test main 2>&1")
 assert_eq(r_test.code, 0, "subpkg test exits 0")
 
 # 12. subpkg remove
-let r_rm = exec("cd " + shell_quote(app_dir) + " && subi " + shell_quote(subpkg_entry) + " remove greeter 2>&1")
+let r_rm = run_fixture("cd " + shell_quote(app_dir) + " && subi " + shell_quote(subpkg_entry) + " remove greeter 2>&1")
 assert_eq(r_rm.code, 0, "subpkg remove exits 0")
 assert_false(file_exists(path_join([app_dir, ".sub_pkgs", "sb", "greeter.sb"])), "greeter.sb removed")
 
